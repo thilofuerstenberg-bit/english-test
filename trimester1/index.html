@@ -16,8 +16,56 @@ function testStatus(){clear();let s=section($('h2','Hello, '+state.name),$('p','
 function openAttempt(){idx=0;offset=Date.parse(state.active.server_now)-Date.now();renderTest()}
 function renderTest(){clear();mode='test';let a=state.active;if(!a)return testStatus();let q=a.questions[idx],bar=$('div',undefined,'sticky'),clock=$('span');bar.append($('span','Attempt '+a.attempt+' · '+Object.keys(a.answers).length+'/'+a.questions.length+' saved'),clock);app.append(bar);let update=()=>{let sec=Math.max(0,Math.ceil((Date.parse(a.deadline)-Date.now()-offset)/1000));clock.textContent=Math.floor(sec/60)+':'+String(sec%60).padStart(2,'0');if(sec===0){clearInterval(timer);if(busy){timer=setInterval(update,500);return}submit(true)}};timer=setInterval(update,500);let s=section($('small',q.category+' · Question '+(idx+1)+' / '+a.questions.length),$('h2',q.prompt));let opts=$('div',undefined,'options');q.options.forEach((o,i)=>{let b=button(o,async()=>{if(busy)return;busy=true;opts.querySelectorAll('button').forEach(x=>x.disabled=true);try{await student('answer',{qid:q.id,choice:i});a.answers[q.id]=i;renderTest()}catch(e){fail(e);opts.querySelectorAll('button').forEach(x=>x.disabled=false)}finally{busy=false}},Number(a.answers[q.id])===i?'selected':'');opts.append(b)});s.append(opts);const row=$('div',undefined,'row'),prev=button('← Previous',()=>{if(!busy){idx--;renderTest()}},'secondary'),next=button('Next →',()=>{if(!busy){idx++;renderTest()}});prev.disabled=idx===0;next.disabled=idx===a.questions.length-1;row.append(prev,next);s.append(row);app.append(s);const grid=$('div',undefined,'chips');a.questions.forEach((x,i)=>grid.append(button(String(i+1),()=>{if(!busy){idx=i;renderTest()}},(a.answers[x.id]!==undefined?'done':'secondary')+(i===idx?' current':''))));app.append(section($('h3','Question overview'),grid,button('Submit test',()=>{if(busy)return;if(confirm('Submit your test now? Unanswered questions receive zero points.'))submit(false)})));update()}
 async function submit(auto){if(busy)return;busy=true;clearInterval(timer);try{state=await student('submit');testStatus()}catch(e){fail(e);if(auto){setTimeout(()=>submit(true),3000)}}finally{busy=false}}
-function teacherHome(){mode='teacher';clear();if(token)return dashboard();let email=input('Teacher email','email'),pw=input('Supabase password','password'),b=button('Sign in',async()=>{b.disabled=true;try{let data=await api('/auth/v1/token?grant_type=password',{email:email.value.trim(),password:pw.value});token=data.access_token;await dashboard()}catch(e){token='';fail(e);b.disabled=false}});pw.addEventListener('keydown',e=>{if(e.key==='Enter')b.click()});app.append(section($('h2','Private teacher dashboard'),$('p','Sign in with your existing Supabase teacher account.'),email,pw,b))}
+
+// Password recovery uses Supabase's official recovery endpoint and a verified email link.
+// Recovery credentials remain in memory, never in browser storage.
+const RECOVERY_REDIRECT="https://thilofuerstenberg-bit.github.io/english-test/trimester1/index.html?recover=1";
+function forgotPassword(emailValue){
+  mode='teacher';clear();
+  const email=input('Teacher email','email');email.value=emailValue||'';email.autocomplete='email';
+  const send=button('Send reset email',async()=>{
+    if(!email.value.trim()||!email.checkValidity()){message('Enter your teacher email address.');return;}
+    send.disabled=true;
+    try{
+      await api('/auth/v1/recover?redirect_to='+encodeURIComponent(RECOVERY_REDIRECT),{email:email.value.trim()});
+      clear();app.append(section($('h2','Check your email'),$('p','If the address belongs to an eligible account, Supabase will send a password-reset link. Open it to choose a new password. Check your spam folder too.'),button('Back to sign in',teacherHome,'secondary')));
+    }catch(e){fail(e);send.disabled=false}
+  });
+  app.append(section($('h2','Reset your teacher password'),$('p','Enter the email address for your existing teacher account.'),email,send,button('Back to sign in',teacherHome,'secondary')));
+}
+async function recoveryPage(recoveryToken){
+  mode='teacher';clear();nav.replaceChildren();
+  if(!recoveryToken){history.replaceState(null,'',location.pathname+'#teacher');menu();teacherHome();message('This reset link is missing or expired. Request a new reset email.');return}
+  app.append(section($('h2','Checking your recovery link…')));
+  try{
+    const response=await fetch(BASE+'/auth/v1/user',{headers:{apikey:KEY,Authorization:'Bearer '+recoveryToken}});
+    if(!response.ok)throw Error('This reset link is invalid or expired. Request a new reset email.');
+    const user=await response.json();
+    if(user.id!=='d846bb02-5015-4b7b-bdbc-57ecb4e96579')throw Error('This reset link does not belong to the teacher account.');
+    clear();const p=input('New password','password'),confirmP=input('Confirm new password','password');
+    p.autocomplete='new-password';confirmP.autocomplete='new-password';
+    const save=button('Set new password',async()=>{
+      if(p.value.length<12){message('Choose a password of at least 12 characters.');return}
+      if(p.value!==confirmP.value){message('The passwords do not match.');return}
+      save.disabled=true;
+      try{
+        const r=await fetch(BASE+'/auth/v1/user',{method:'PUT',headers:{apikey:KEY,Authorization:'Bearer '+recoveryToken,'Content-Type':'application/json'},body:JSON.stringify({password:p.value})});
+        const result=await r.json();if(!r.ok)throw Error(result.message||result.msg||'Unable to set password. Request a new reset email.');
+        p.value='';confirmP.value='';recoveryToken='';token='';history.replaceState(null,'',location.pathname+'#teacher');menu();teacherHome();message('Password updated. You can now sign in with your new password.');
+      }catch(e){fail(e);save.disabled=false}
+    });
+    app.append(section($('h2','Choose a new password'),$('p','Use at least 12 characters. This changes the existing teacher account, not student access codes or results.'),p,confirmP,save));
+  }catch(e){recoveryToken='';history.replaceState(null,'',location.pathname+'#teacher');menu();teacherHome();fail(e)}
+}
+
+function teacherHome(){mode='teacher';clear();if(token)return dashboard();let email=input('Teacher email','email'),pw=input('Supabase password','password'),b=button('Sign in',async()=>{b.disabled=true;try{let data=await api('/auth/v1/token?grant_type=password',{email:email.value.trim(),password:pw.value});token=data.access_token;await dashboard()}catch(e){token='';fail(e);b.disabled=false}});pw.addEventListener('keydown',e=>{if(e.key==='Enter')b.click()});app.append(section($('h2','Private teacher dashboard'),$('p','Sign in with your existing Supabase teacher account.'),email,pw,b,button('Forgot password?',()=>forgotPassword(email.value),'secondary')))}
 async function dashboard(){clear();let data;try{data=await teacher('results')}catch(e){token='';teacherHome();fail(e);return}const n=input('Student full name');const enroll=button('Create student access code',async()=>{enroll.disabled=true;try{await teacher('enroll',{student_name:n.value});await dashboard()}catch(e){fail(e);enroll.disabled=false}});app.append(section($('h2','Teacher dashboard'),$('p','Create exactly one personal code per student. Share it privately. Codes remain valid across devices and both attempts.'),n,enroll,button('Refresh results',dashboard,'secondary'),button('Sign out',()=>{token='';teacherHome()},'secondary')));
 let s=section($('h2','Individual results · '+data.length+' students'));if(!data.length)s.append($('p','No students enrolled yet.'));data.forEach(st=>{let d=$('div',undefined,'student');d.append($('h3',st.name),$('small','Access code: '),$('code',st.code),button('Copy code',async()=>{try{await navigator.clipboard.writeText(st.code);message('Code copied for '+st.name)}catch(e){fail(e)}},'secondary'));if(!st.attempts.length)d.append($('p','No attempts started'));st.attempts.forEach(a=>{let det=$('details'),sum=$('summary','Attempt '+a.attempt+' · '+(a.submitted?a.score+'/'+a.total+' ('+Math.round(a.score/a.total*100)+'%)':'In progress') );det.append(sum,$('p','Started '+new Date(a.started).toLocaleString()+(a.submitted?' · Submitted '+new Date(a.submitted).toLocaleString():'')));if(a.submitted)a.details.forEach((q,i)=>det.append($('p',(i+1)+'. '+q.category+' · '+q.question+' — Student: '+(q.chosen??'Unanswered')+' | Correct: '+q.correct)));d.append(det)});s.append(d)});app.append(s)}
-menu();if(location.hash==='#teacher')teacherHome();else practiceHome();
+const fragment=new URLSearchParams(location.hash.slice(1));
+const isRecovery=new URLSearchParams(location.search).get('recover')==='1';
+if(isRecovery||fragment.get('type')==='recovery'){
+  const recoveryToken=fragment.get('type')==='recovery'?fragment.get('access_token'):null;
+  history.replaceState(null,'',location.pathname+'?recover=1');
+  recoveryPage(recoveryToken);
+}else{menu();if(location.hash==='#teacher')teacherHome();else practiceHome();}
 </script></body></html>
